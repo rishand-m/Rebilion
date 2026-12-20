@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/services/supabase_service.dart';
+import '../../shared/complaint_attachments_gallery.dart';
 import 'infrastructure_comments_screen.dart';
 
 class InfrastructureBoardScreen extends StatefulWidget {
@@ -203,7 +204,8 @@ class _InfrastructureBoardScreenState
                   onRefresh: _loadBoard,
                   child: _complaints.isEmpty
                       ? ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
+                          physics:
+                              const AlwaysScrollableScrollPhysics(),
                           children: const [
                             SizedBox(height: 140),
                             Icon(
@@ -219,12 +221,14 @@ class _InfrastructureBoardScreenState
                           ],
                         )
                       : ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
+                          physics:
+                              const AlwaysScrollableScrollPhysics(),
                           padding: const EdgeInsets.all(16),
                           children: [
                             Text(
                               'Campus Community',
-                              style: theme.textTheme.headlineSmall?.copyWith(
+                              style:
+                                  theme.textTheme.headlineSmall?.copyWith(
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -246,7 +250,8 @@ class _InfrastructureBoardScreenState
     final theme = Theme.of(context);
 
     final id = complaint['id'].toString();
-    final title = complaint['title']?.toString() ?? 'Untitled complaint';
+    final title =
+        complaint['title']?.toString() ?? 'Untitled complaint';
     final description =
         complaint['description']?.toString() ?? '';
     final category = complaint['category']?.toString() ?? 'Other';
@@ -308,6 +313,13 @@ class _InfrastructureBoardScreenState
             ),
             const SizedBox(height: 8),
             Text(description),
+
+            // Infrastructure photos are shown to users
+            // who can access this complaint.
+            ComplaintAttachmentsGallery(
+              complaintId: id,
+            ),
+
             const SizedBox(height: 14),
             Wrap(
               spacing: 8,
@@ -378,7 +390,6 @@ class _InfrastructureBoardScreenState
               ],
             ),
 
-            // Discussion button for this complaint.
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,

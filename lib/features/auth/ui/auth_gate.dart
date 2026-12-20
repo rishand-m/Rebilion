@@ -1,10 +1,10 @@
 
 import 'package:flutter/material.dart';
-
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../dashboard/ui/student_dashboard_screen.dart';
-import '../../staff/staff_complaints_screen.dart';
+import '../../staff/staff_dashboard_screen.dart';
 import '../data/auth_repository.dart';
 import 'login_screen.dart';
 
@@ -20,10 +20,35 @@ class AuthGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder(
+    return StreamBuilder<AuthState>(
       stream: authRepository.authChanges,
       builder: (context, snapshot) {
-        final session = snapshot.data?.session;
+        if (snapshot.hasError) {
+          return Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      size: 48,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Authentication error. Please restart the app.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        final session = snapshot.data?.session ??
+            SupabaseService.client.auth.currentSession;
 
         if (session == null) {
           return LoginScreen(
@@ -68,7 +93,9 @@ class _RoleGateState extends State<_RoleGate> {
     final user = SupabaseService.client.auth.currentUser;
 
     if (user == null) {
-      throw Exception('Your session has expired. Please sign in again.');
+      throw Exception(
+        'Your session has expired. Please sign in again.',
+      );
     }
 
     final profile = await SupabaseService.client
@@ -77,7 +104,27 @@ class _RoleGateState extends State<_RoleGate> {
         .eq('id', user.id)
         .single();
 
-    return profile['role']?.toString().toLowerCase() ?? '';
+    return profile['role']?.toString().toLowerCase().trim() ?? '';
+  }
+
+  void _retryLoadingRole() {
+    setState(() {
+      _roleFuture = _loadRole();
+    });
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await widget.authRepository.signOut();
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Sign out failed: $error'),
+        ),
+      );
+    }
   }
 
   @override
@@ -117,17 +164,11 @@ class _RoleGateState extends State<_RoleGate> {
                     ),
                     const SizedBox(height: 20),
                     ElevatedButton(
-                      onPressed: () {
-                        setState(() {
-                          _roleFuture = _loadRole();
-                        });
-                      },
+                      onPressed: _retryLoadingRole,
                       child: const Text('Retry'),
                     ),
                     TextButton(
-                      onPressed: () async {
-                        await widget.authRepository.signOut();
-                      },
+                      onPressed: _signOut,
                       child: const Text('Sign out'),
                     ),
                   ],
@@ -154,7 +195,9 @@ class _RoleGateState extends State<_RoleGate> {
         };
 
         if (staffRoles.contains(role)) {
-          return const StaffComplaintsScreen();
+          return StaffDashboardScreen(
+            authRepository: widget.authRepository,
+          );
         }
 
         return Scaffold(
@@ -174,12 +217,12 @@ class _RoleGateState extends State<_RoleGate> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
-                  Text('Role: ${role.isEmpty ? "Not assigned" : role}'),
+                  Text(
+                    'Role: ${role.isEmpty ? "Not assigned" : role}',
+                  ),
                   const SizedBox(height: 20),
                   TextButton(
-                    onPressed: () async {
-                      await widget.authRepository.signOut();
-                    },
+                    onPressed: _signOut,
                     child: const Text('Sign out'),
                   ),
                 ],

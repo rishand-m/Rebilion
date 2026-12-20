@@ -1,10 +1,16 @@
-
 import 'package:flutter/material.dart';
 
 import '../../core/services/supabase_service.dart';
+import '../auth/data/auth_repository.dart';
+import '../../shared/complaint_attachments_gallery.dart';
 
 class StaffComplaintsScreen extends StatefulWidget {
-  const StaffComplaintsScreen({super.key});
+  const StaffComplaintsScreen({
+    super.key,
+    required this.authRepository,
+  });
+
+  final AuthRepository authRepository;
 
   @override
   State<StaffComplaintsScreen> createState() =>
@@ -14,8 +20,19 @@ class StaffComplaintsScreen extends StatefulWidget {
 class _StaffComplaintsScreenState
     extends State<StaffComplaintsScreen> {
   late Future<Map<String, dynamic>> _profileFuture;
+  late Stream<List<Map<String, dynamic>>> _complaintsStream;
+
+  final TextEditingController _searchController =
+      TextEditingController();
 
   final Set<String> _updating = {};
+  final Map<String, Future<List<Map<String, dynamic>>>>
+      _historyFutures = {};
+
+  bool _signingOut = false;
+
+  String _typeFilter = 'all';
+  String _statusFilter = 'all';
 
   static const List<String> _statuses = [
     'submitted',
@@ -29,6 +46,27 @@ class _StaffComplaintsScreenState
   void initState() {
     super.initState();
     _profileFuture = _loadProfile();
+    _complaintsStream = _createComplaintsStream();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Stream<List<Map<String, dynamic>>> _createComplaintsStream() {
+    return SupabaseService.client
+        .from('complaints')
+        .stream(primaryKey: ['id'])
+        .order('created_at', ascending: false)
+        .map(
+          (rows) => rows
+              .map(
+                (row) => Map<String, dynamic>.from(row),
+              )
+              .toList(),
+        );
   }
 
   Future<Map<String, dynamic>> _loadProfile() async {
@@ -50,6 +88,68 @@ class _StaffComplaintsScreenState
       'role': result['role']?.toString() ?? '',
       'department_id': result['department_id']?.toString(),
     };
+  }
+
+  Future<void> _refreshInbox() async {
+    final profileFuture = _loadProfile();
+
+    setState(() {
+      _profileFuture = profileFuture;
+      _complaintsStream = _createComplaintsStream();
+      _historyFutures.clear();
+    });
+
+    try {
+      await profileFuture;
+    } catch (_) {
+      // The profile error is displayed by the FutureBuilder.
+    }
+  }
+
+  Future<void> _signOut() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Sign out?'),
+        content: const Text(
+          'Are you sure you want to sign out of Rebilion?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, true),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _signingOut = true;
+    });
+
+    try {
+      await widget.authRepository.signOut();
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Sign out failed: $error'),
+        ),
+      );
+
+      setState(() {
+        _signingOut = false;
+      });
+    }
   }
 
   String _formatLabel(String value) {
@@ -95,11 +195,14 @@ class _StaffComplaintsScreenState
   ) {
     final role = profile['role']?.toString();
     final userId = profile['id']?.toString();
-    final departmentId = profile['department_id']?.toString();
+    final departmentId =
+        profile['department_id']?.toString();
 
     final type = complaint['type']?.toString();
-    final assigneeId = complaint['assignee_id']?.toString();
-    final accusedId = complaint['accused_id']?.toString();
+    final assigneeId =
+        complaint['assignee_id']?.toString();
+    final accusedId =
+        complaint['accused_id']?.toString();
     final complaintDepartment =
         complaint['department_id']?.toString();
 
@@ -132,7 +235,6 @@ class _StaffComplaintsScreenState
     String nextStatus,
   ) async {
     final id = complaint['id'].toString();
-
     String note = '';
 
     final messenger = ScaffoldMessenger.of(context);
@@ -158,9 +260,8 @@ class _StaffComplaintsScreenState
           ),
           actions: [
             TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-              },
+              onPressed: () =>
+                  Navigator.pop(dialogContext),
               child: const Text('Cancel'),
             ),
             FilledButton(
@@ -195,6 +296,8 @@ class _StaffComplaintsScreenState
 
       if (!mounted) return;
 
+      _historyFutures.remove(id);
+
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -217,6 +320,240 @@ class _StaffComplaintsScreenState
         });
       }
     }
+  }
+
+  Future<List<Map<String, dynamic>>> _loadHistory(
+    String complaintId,
+  ) async {
+    final rows = await SupabaseService.client
+        .from('complaint_status_history')
+        .select('status, note, created_at')
+        .eq('complaint_id', complaintId)
+        .order('created_at', ascending: false);
+
+    return rows
+        .map(
+          (row) => Map<String, dynamic>.from(row),
+        )
+        .toList();
+  }
+
+  String _formatDate(dynamic value) {
+    if (value == null) return 'Date unavailable';
+
+    final date = DateTime.tryParse(value.toString());
+    if (date == null) return 'Date unavailable';
+
+    final local = date.toLocal();
+
+    final day = local.day.toString().padLeft(2, '0');
+    final month = local.month.toString().padLeft(2, '0');
+    final year = local.year.toString();
+
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    final period = local.hour >= 12 ? 'PM' : 'AM';
+
+    return '$day/$month/$year at $hour:$minute $period';
+  }
+
+  Widget _buildHistory(String complaintId) {
+    final historyFuture = _historyFutures[complaintId];
+
+    if (historyFuture == null) {
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: Text('Loading history...'),
+      );
+    }
+
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: historyFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState ==
+            ConnectionState.waiting) {
+          return const Padding(
+            padding: EdgeInsets.all(12),
+            child: Center(
+              child: CircularProgressIndicator(),
+            ),
+          );
+        }
+
+        if (snapshot.hasError) {
+          return Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              'Unable to load status history: ${snapshot.error}',
+            ),
+          );
+        }
+
+        final history = snapshot.data ?? [];
+
+        if (history.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.all(12),
+            child: Text('No status history available.'),
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: history.map((entry) {
+            final status =
+                entry['status']?.toString() ?? 'unknown';
+            final note = entry['note']?.toString() ?? '';
+
+            return ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                Icons.history,
+                color: _statusColor(status),
+              ),
+              title: Text(
+                _formatLabel(status),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_formatDate(entry['created_at'])),
+                  if (note.trim().isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text('Note: $note'),
+                  ],
+                ],
+              ),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  List<Map<String, dynamic>> _filterComplaints(
+    List<Map<String, dynamic>> complaints,
+  ) {
+    final query = _searchController.text.trim().toLowerCase();
+
+    return complaints.where((complaint) {
+      final type =
+          complaint['type']?.toString().toLowerCase() ?? '';
+      final status =
+          complaint['status']?.toString().toLowerCase() ?? '';
+
+      final title =
+          complaint['title']?.toString().toLowerCase() ?? '';
+      final description =
+          complaint['description']?.toString().toLowerCase() ?? '';
+
+      final matchesType =
+          _typeFilter == 'all' || type == _typeFilter;
+
+      final matchesStatus =
+          _statusFilter == 'all' || status == _statusFilter;
+
+      final matchesSearch = query.isEmpty ||
+          title.contains(query) ||
+          description.contains(query);
+
+      return matchesType && matchesStatus && matchesSearch;
+    }).toList();
+  }
+
+  Widget _buildFilters() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _searchController,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: 'Search title or description',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: _searchController.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    onPressed: () {
+                      _searchController.clear();
+                      setState(() {});
+                    },
+                    icon: const Icon(Icons.clear),
+                  ),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _typeFilter,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Complaint type',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'all',
+                    child: Text('All types'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'academic',
+                    child: Text('Academic'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'infrastructure',
+                    child: Text('Infrastructure'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() {
+                    _typeFilter = value;
+                  });
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _statusFilter,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Status',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: 'all',
+                    child: Text('All statuses'),
+                  ),
+                  ..._statuses.map(
+                    (status) => DropdownMenuItem(
+                      value: status,
+                      child: Text(_formatLabel(status)),
+                    ),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() {
+                    _statusFilter = value;
+                  });
+                },
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _buildComplaintCard(
@@ -242,9 +579,7 @@ class _StaffComplaintsScreenState
         complaint['status']?.toString() ?? 'submitted';
 
     final nextStatus = _nextStatus(status);
-
     final canManage = _canManage(complaint, profile);
-
     final isUpdating = _updating.contains(id);
 
     final isSafetyCritical =
@@ -287,20 +622,20 @@ class _StaffComplaintsScreenState
                   ],
                 ),
               ),
-
             Text(
               title,
               style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
             ),
-
             const SizedBox(height: 8),
-
             Text(description),
 
-            const SizedBox(height: 12),
+            ComplaintAttachmentsGallery(
+              complaintId: id,
+            ),
 
+            const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -322,9 +657,7 @@ class _StaffComplaintsScreenState
                 ),
               ],
             ),
-
             const Divider(height: 24),
-
             if (canManage && nextStatus != null)
               SizedBox(
                 width: double.infinity,
@@ -364,18 +697,54 @@ class _StaffComplaintsScreenState
                 'View only. You cannot update this complaint.',
                 style: theme.textTheme.bodySmall,
               ),
+            const SizedBox(height: 8),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              title: const Text(
+                'Status history',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              leading: const Icon(Icons.history),
+              onExpansionChanged: (expanded) {
+                if (expanded &&
+                    !_historyFutures.containsKey(id)) {
+                  setState(() {
+                    _historyFutures[id] = _loadHistory(id);
+                  });
+                }
+              },
+              children: [
+                _buildHistory(id),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  Future<void> _refreshProfile() async {
-    setState(() {
-      _profileFuture = _loadProfile();
-    });
-
-    await _profileFuture;
+  Widget _buildEmptyState(String message) {
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(24),
+      children: [
+        const SizedBox(height: 100),
+        const Icon(
+          Icons.inbox_outlined,
+          size: 54,
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: Text(
+            message,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -388,8 +757,21 @@ class _StaffComplaintsScreenState
         actions: [
           IconButton(
             tooltip: 'Refresh',
-            onPressed: _refreshProfile,
+            onPressed: _refreshInbox,
             icon: const Icon(Icons.refresh),
+          ),
+          IconButton(
+            tooltip: 'Sign out',
+            onPressed: _signingOut ? null : _signOut,
+            icon: _signingOut
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                    ),
+                  )
+                : const Icon(Icons.logout),
           ),
         ],
       ),
@@ -414,7 +796,7 @@ class _StaffComplaintsScreenState
                   ),
                   const SizedBox(height: 12),
                   FilledButton(
-                    onPressed: _refreshProfile,
+                    onPressed: _refreshInbox,
                     child: const Text('Retry'),
                   ),
                 ],
@@ -423,7 +805,6 @@ class _StaffComplaintsScreenState
           }
 
           final profile = profileSnapshot.data!;
-
           final role = profile['role'].toString();
 
           if (![
@@ -444,22 +825,13 @@ class _StaffComplaintsScreenState
           }
 
           return StreamBuilder<List<Map<String, dynamic>>>(
-            stream: SupabaseService.client
-                .from('complaints')
-                .stream(primaryKey: ['id'])
-                .order('created_at', ascending: false)
-                .map(
-                  (rows) => rows
-                      .map(
-                        (row) => Map<String, dynamic>.from(row),
-                      )
-                      .toList(),
-                ),
+            stream: _complaintsStream,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
-                return const Center(
-                  child: Text(
-                    'Unable to load authorised complaints.',
+                return RefreshIndicator(
+                  onRefresh: _refreshInbox,
+                  child: _buildEmptyState(
+                    'Unable to load authorised complaints. Pull down to retry.',
                   ),
                 );
               }
@@ -472,40 +844,21 @@ class _StaffComplaintsScreenState
                 );
               }
 
-              final complaints = snapshot.data ?? [];
-
-              if (complaints.isEmpty) {
-                return RefreshIndicator(
-                  onRefresh: () async {},
-                  child: ListView(
-                    physics:
-                        const AlwaysScrollableScrollPhysics(),
-                    children: const [
-                      SizedBox(height: 150),
-                      Icon(
-                        Icons.inbox_outlined,
-                        size: 54,
-                      ),
-                      SizedBox(height: 12),
-                      Center(
-                        child: Text(
-                          'No complaints are currently available to you.',
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }
+              final allComplaints = snapshot.data ?? [];
+              final complaints =
+                  _filterComplaints(allComplaints);
 
               return RefreshIndicator(
-                onRefresh: () async {},
+                onRefresh: _refreshInbox,
                 child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
+                  physics:
+                      const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(16),
                   children: [
                     Text(
                       '${_formatLabel(role)} Dashboard',
-                      style: theme.textTheme.headlineSmall?.copyWith(
+                      style:
+                          theme.textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -515,12 +868,41 @@ class _StaffComplaintsScreenState
                       style: theme.textTheme.bodyMedium,
                     ),
                     const SizedBox(height: 18),
-                    ...complaints.map(
-                      (complaint) => _buildComplaintCard(
-                        complaint,
-                        profile,
+                    _buildFilters(),
+                    const SizedBox(height: 16),
+                    Text(
+                      '${complaints.length} complaint(s)',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    if (complaints.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 40),
+                        child: Column(
+                          children: [
+                            const Icon(
+                              Icons.search_off,
+                              size: 48,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              allComplaints.isEmpty
+                                  ? 'No complaints are currently available to you.'
+                                  : 'No complaints match your search or filters.',
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      ...complaints.map(
+                        (complaint) => _buildComplaintCard(
+                          complaint,
+                          profile,
+                        ),
+                      ),
                   ],
                 ),
               );
